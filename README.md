@@ -4,16 +4,20 @@
 
 # AntiGem
 
-*A gem that defies gravity. A full coding environment, light enough to carry in your pocket.*
+*A full coding environment that fits in your pocket.*
 
-**An AI coding workspace for Android: Antigravity, Claude Code, OpenCode, Codex and DeepSeek Harness agents, a real Linux terminal, a code editor and a browser the agent can control, all in one app.**
+**Build, run and ship from Android with the agents you already use.**
+
+AntiGem brings **Antigravity, Claude Code, OpenCode, Codex and DeepSeek Harness** together with a real Linux terminal, touch-friendly editor, Git client and agent-controlled browser. Your phone becomes a practical coding workstation, with no laptop required.
 
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://developer.android.com/jetpack/compose)
 [![Go](https://img.shields.io/badge/Bridge-Go-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev)
 [![License](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
 [![Releases](https://img.shields.io/github/v/release/antigem/antigem?style=flat-square&label=Download)](https://github.com/antigem/antigem/releases)
+[![Stars](https://img.shields.io/github/stars/antigem/antigem?style=flat-square)](https://github.com/antigem/antigem/stargazers)
+[![Downloads](https://img.shields.io/github/downloads/antigem/antigem/total?style=flat-square)](https://github.com/antigem/antigem/releases)
 
-[Download](https://github.com/antigem/antigem/releases) · [Website](https://antigem.github.io/) · [Docs & guides](https://antigem.github.io/docs/) · [Changelog](CHANGELOG.md) · [AntiGem for PC](https://github.com/antigem/antigem_for_pc) · [Plugin SDK](extension_docs/README.md) · [Discord](https://discord.gg/pJvvTDTc6G) · [WhatsApp community](https://chat.whatsapp.com/IGQX8q9zSVV0RarG70sclV) · [Donate](https://buymemomo.com/antigem)
+[![Download AntiGem](https://img.shields.io/badge/Download_latest_APK-2ea44f?style=for-the-badge&logo=android&logoColor=white)](https://github.com/antigem/antigem/releases/latest)
 
 <br>
 
@@ -21,11 +25,40 @@
 
 **Get help, share what you build, request features and hear about new releases first.**
 
+[Website](https://antigem.github.io/) · [Docs & guides](https://antigem.github.io/docs/) · [Changelog](CHANGELOG.md) · [AntiGem for PC](https://github.com/antigem/antigem_for_pc) · [Plugin SDK](extension_docs/README.md) · [WhatsApp community](https://chat.whatsapp.com/IGQX8q9zSVV0RarG70sclV) · [Donate](https://buymemomo.com/antigem)
+
 <br>
 
 <img src="docs/readme/hero.webp" alt="AntiGem on a phone: code editor, live browser preview, Claude Code chat, Linux terminal and model picker" width="100%">
 
 </div>
+
+---
+
+## Why AntiGem?
+
+AntiGem closes the loop between an idea and a working project on the same device:
+
+| Start with | Let the agent | Finish with |
+| --- | --- | --- |
+| A prompt, a bug report or an existing repository | Edit files, run commands, use tools and inspect the result | A tested preview, a commit, a pull request or a shareable build |
+
+### One app, five ways to code
+
+- **Use your preferred agent:** switch between Antigravity, Claude Code, OpenCode, Codex and DeepSeek Harness from Settings.
+- **Work in real Linux:** install packages with `pkg`, use Python, Node, Git and Go, and run local servers at native Android speed.
+- **See results immediately:** preview web apps in the built-in browser and let agents click, type and verify their work.
+- **Keep control:** review diffs, approve sensitive actions, use checkpoints and store credentials in encrypted Android storage.
+- **Bring your setup:** connect local models, remote providers, MCP servers, plugins, skills and an AntiGem for PC workspace.
+
+## Get started in one minute
+
+1. Download the latest APK from [Releases](https://github.com/antigem/antigem/releases/latest).
+2. Install AntiGem and open **Settings → Agents**.
+3. Enable an agent, sign in through its official CLI, and open a project.
+4. Ask it to build something, then watch the edit → run → preview loop on your phone.
+
+No account is required for AntiGem itself. Each agent uses its own official login or API key, and you can use local models with OpenCode or your own compatible endpoint.
 
 ---
 
