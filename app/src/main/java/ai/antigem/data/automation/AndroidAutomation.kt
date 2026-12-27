@@ -40,7 +40,8 @@ object AndroidAutomation {
     const val INSTRUCTIONS = "Controls this Android phone. Look first: android_get_ui_tree lists on-screen elements with ids like e12 and their centers; " +
         "android_screenshot shows what it looks like. Then act on element ids (android_tap, android_type_text, android_scroll), or on screen-pixel " +
         "coordinates when an element has no id. Ids are only valid for the latest tree, so read it again after the screen changes. " +
-        "For anything the tools don't cover, use android_adb_shell: it runs through the access the user picked in AntiGem " +
+        "For simple on-demand screen interaction, accessibility_interact can read_screen, click_text, scroll_forward, back or home " +
+        "(password fields are blocked). For anything the tools don't cover, use android_adb_shell: it runs through the access the user picked in AntiGem " +
         "(ADB, Shizuku or root). In the terminal: `adb shell …` (ADB), `rish -c '…'` (Shizuku, as the shell user), `su -c '…'` " +
         "(root; in the Ubuntu chroot `android-su -c '…'`, since the chroot's own su is Ubuntu's). When the user says use adb, " +
         "Shizuku or su, use that one. Ask the user before anything destructive or " +
@@ -72,10 +73,24 @@ object AndroidAutomation {
     /** Tools that read or touch the screen: they get the `screen` argument while the virtual screen is turned on. */
     private val screenTools = setOf(
         "android_get_ui_tree", "android_screenshot", "android_tap", "android_type_text", "android_scroll", "android_swipe",
-        "android_global_action", "android_launch_app", "android_open_intent", "android_wait_for", "android_press_key"
+        "android_global_action", "android_launch_app", "android_open_intent", "android_wait_for", "android_press_key",
+        "accessibility_interact"
     )
 
     // ---------------- readiness ----------------
+
+    private const val PREFS = "android_automation"
+    private const val KEY_CONSENT = "on_demand_screen_interaction"
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** The user explicitly allowed on-demand screen interaction (Settings → Android Automation). */
+    fun isUserConsentEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_CONSENT, false)
+
+    fun setUserConsent(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_CONSENT, enabled).apply()
+    }
 
     private fun component(context: Context) = ComponentName(context, AutomationAccessibilityService::class.java)
 
@@ -91,6 +106,8 @@ object AndroidAutomation {
 
     /** Why the MCP can't be used yet, or null when it can. */
     fun notReadyMessage(context: Context): String? = when {
+        !isUserConsentEnabled(context) -> "On-Demand Screen Interaction is turned off. Ask the user to open AntiGem → Settings → Android Automation " +
+            "and turn on \"On-Demand Screen Interaction\" before any agent can read or act on the screen."
         isServiceRunning() -> null
         isServiceEnabledInSettings(context) -> "Android Automation's accessibility service is turned on but not running. " +
             "Ask the user to turn \"AntiGem Android Automation\" off and on again in Android Settings → Accessibility, then reconnect this MCP server."
@@ -252,6 +269,12 @@ object AndroidAutomation {
             "command" to prop("string", "Shell command"),
             "timeout_seconds" to prop("integer", "Default 30, max 300")
         ))
+        put(tool("accessibility_interact",
+            "Simple on-demand screen interaction. action: read_screen lists visible non-password text on screen, click_text taps a visible text/description, scroll_forward scrolls down, back and home press system navigation. Password fields are blocked.",
+            listOf("action"),
+            "action" to prop("string", "What to do", listOf("read_screen", "click_text", "scroll_forward", "back", "home")),
+            "target_text" to prop("string", "click_text: visible text or content description to tap")
+        ))
     }
 
     // ---------------- results ----------------
@@ -308,6 +331,7 @@ object AndroidAutomation {
                 "android_open_intent" -> openIntent(context, svc, args, t)
                 "android_wait_for" -> waitFor(svc, args, t)
                 "android_press_key" -> pressKey(svc, args.getString("key"), t)
+                "accessibility_interact" -> accessibilityInteract(svc, args, t)
                 "android_virtual_screen" -> virtualScreen(context, svc, args)
                 "android_install_apk" -> withShell {
                     val out = DeviceAccess.installApk(args.getString("path")).output.trim()
@@ -704,9 +728,10 @@ object AndroidAutomation {
 
         fun walk(node: AccessibilityNodeInfo, depth: Int) {
             if (!node.isVisibleToUser) return
-            val label = node.text?.toString()?.trim().orEmpty()
-            val desc = node.contentDescription?.toString()?.trim().orEmpty()
-            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString()?.trim().orEmpty() else ""
+            val isPasswordField = node.isPassword
+            val label = if (isPasswordField) "" else node.text?.toString()?.trim().orEmpty()
+            val desc = if (isPasswordField) "" else node.contentDescription?.toString()?.trim().orEmpty()
+            val hint = if (isPasswordField) "" else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString()?.trim().orEmpty() else ""
             val resId = node.viewIdResourceName?.substringAfter(":id/").orEmpty()
             val actionable = node.isClickable || node.isLongClickable || node.isEditable || node.isScrollable || node.isCheckable
             val matches = filter == null || listOf(label, desc, hint, resId).any { it.contains(filter, ignoreCase = true) }
@@ -801,6 +826,93 @@ object AndroidAutomation {
         return text("${if (long) "Long-pressed" else "Tapped"} $what. ${foreground(svc, t)}")
     }
 
+    private fun screenRoot(svc: AutomationAccessibilityService, t: Target): AccessibilityNodeInfo? =
+        if (t.virtual) topAppRoot(svc, t.displayId) else mainRoot(svc)
+
+    private fun collectReadableText(node: AccessibilityNodeInfo?, out: MutableList<String>, maxItems: Int, depth: Int, visited: IntArray) {
+        if (node == null || out.size >= maxItems || depth > 24 || visited[0] >= 800) return
+        visited[0]++
+        val isPassword = runCatching { node.isPassword }.getOrDefault(true)
+        if (isPassword) return
+        if (runCatching { node.isVisibleToUser }.getOrDefault(true)) {
+            val text = runCatching { node.text?.toString()?.trim() }.getOrNull()
+            val desc = runCatching { node.contentDescription?.toString()?.trim() }.getOrNull()
+            val label = text?.takeIf { it.isNotEmpty() } ?: desc?.takeIf { it.isNotEmpty() }
+            if (label != null) {
+                val clickable = runCatching { node.isClickable }.getOrDefault(false)
+                out.add("- $label" + if (clickable) " [clickable]" else "")
+            }
+        }
+        val count = runCatching { node.childCount }.getOrDefault(0).coerceAtMost(80)
+        for (i in 0 until count) {
+            if (out.size >= maxItems || visited[0] >= 800) break
+            collectReadableText(runCatching { node.getChild(i) }.getOrNull(), out, maxItems, depth + 1, visited)
+        }
+    }
+
+    private fun clickNodeByText(root: AccessibilityNodeInfo?, targetText: String): Boolean {
+        root ?: return false
+        val matches = runCatching { root.findAccessibilityNodeInfosByText(targetText) }.getOrNull() ?: return false
+        for (node in matches) {
+            if (runCatching { node.isPassword }.getOrDefault(true)) continue
+            var current: AccessibilityNodeInfo? = node
+            var hops = 0
+            while (current != null && hops < 10) {
+                if (runCatching { current?.isPassword }.getOrDefault(true)) break
+                if (runCatching { current?.isClickable }.getOrDefault(false)) {
+                    if (runCatching { current?.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) return true
+                }
+                current = runCatching { current?.parent }.getOrNull()
+                hops++
+            }
+        }
+        return false
+    }
+
+    private fun scrollForwardOn(node: AccessibilityNodeInfo?, depth: Int = 0, visited: IntArray = intArrayOf(0)): Boolean {
+        if (node == null || depth > 24 || visited[0] >= 800) return false
+        visited[0]++
+        if (runCatching { node.isScrollable }.getOrDefault(false)) {
+            if (runCatching { node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) }.getOrDefault(false)) return true
+        }
+        val count = runCatching { node.childCount }.getOrDefault(0).coerceAtMost(80)
+        for (i in 0 until count) {
+            if (visited[0] >= 800) break
+            if (scrollForwardOn(runCatching { node.getChild(i) }.getOrNull(), depth + 1, visited)) return true
+        }
+        return false
+    }
+
+    private suspend fun accessibilityInteract(svc: AutomationAccessibilityService, args: JSONObject, t: Target): JSONObject {
+        val action = args.optString("action").trim().lowercase()
+        if (action.isEmpty()) return error("Missing action argument.")
+        return when (action) {
+            "read_screen" -> {
+                val root = screenRoot(svc, t) ?: return text("No active window accessible.")
+                val lines = mutableListOf<String>()
+                collectReadableText(root, lines, 40, 0, intArrayOf(0))
+                text(if (lines.isEmpty()) "No readable non-sensitive text found on the current screen." else lines.joinToString("\n"))
+            }
+            "click_text" -> {
+                val targetText = args.optString("target_text").trim()
+                if (targetText.isEmpty()) return error("Missing target_text argument.")
+                if (!clickNodeByText(screenRoot(svc, t), targetText)) {
+                    return error("No clickable non-password element with that text was found.")
+                }
+                svc.awaitIdle(displayId = t.displayId)
+                text("Clicked \"$targetText\". ${foreground(svc, t)}")
+            }
+            "scroll_forward" -> {
+                if (!scrollForwardOn(screenRoot(svc, t))) return error("No scrollable element was found on screen.")
+                svc.awaitIdle(displayId = t.displayId)
+                text("Scrolled forward.")
+            }
+            "back" -> globalAction(svc, "back", t)
+            "home" -> globalAction(svc, "home", t)
+            else -> error("Unknown action. Use read_screen, click_text, scroll_forward, back, or home.")
+        }
+    }
+
     private suspend fun typeText(svc: AutomationAccessibilityService, args: JSONObject, t: Target): JSONObject {
         val (id, node) = element(args)
         if (id != null && node == null) return staleElement(id)
@@ -808,6 +920,7 @@ object AndroidAutomation {
             else mainRoot(svc)?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         val target = node ?: focusRoot
             ?: return error("No text field is focused. Tap one first, or pass its element_id.")
+        if (target.isPassword) return error("Password fields are blocked. Ask the user to type it themselves.")
         if (!target.isEditable) return error("${id ?: "The focused element"} is not a text field.")
         val showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && target.isShowingHintText
         val existing = if (args.optBoolean("append") && !showingHint) target.text?.toString().orEmpty() else ""

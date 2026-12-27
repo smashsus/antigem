@@ -54,7 +54,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         authPrefs = authPrefs,
         store = store,
         isNetworkConnectedProvider = { isNetworkConnected() },
-        onHubOnline = { loadMcpServers() },
+        onHubOnline = {
+            loadMcpServers()
+            if (ai.antigem.data.automation.AndroidAutomation.isUserConsentEnabled(application)) {
+                viewModelScope.launch { ai.antigem.data.automation.AutomationMcpSync.syncAll(application) }
+            }
+        },
         // long tool outputs as previews (read whole when a card is opened), as for the other agents below
         toolPreviews = true
     )

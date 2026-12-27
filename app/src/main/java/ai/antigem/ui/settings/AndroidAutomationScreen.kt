@@ -28,6 +28,7 @@ import ai.antigem.data.adb.DeviceAccess
 import ai.antigem.data.adb.RootShell
 import ai.antigem.data.adb.ShizukuShell
 import ai.antigem.data.automation.AndroidAutomation
+import ai.antigem.data.automation.AutomationMcpSync
 import ai.antigem.theme.QuotaGreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -36,8 +37,9 @@ import ai.antigem.ui.settings.search.SearchableSetting
 import ai.antigem.ui.settings.search.searchableSetting
 
 /**
- * Android Automation has no on/off switch: it is "on" once the user grants the Accessibility service here,
- * and the android_automation_mcp server refuses to connect until then.
+ * On-Demand Screen Interaction is off until the user turns it on here; the android_automation_mcp server refuses
+ * to connect until consent is on and the Accessibility service is running. Turning consent on also adds the MCP
+ * to each agent's config automatically.
  */
 @Composable
 fun AndroidAutomationScreen(cardBg: Color, cardBorder: BorderStroke, onOpenAdbConnect: () -> Unit) {
@@ -51,12 +53,31 @@ fun AndroidAutomationScreen(cardBg: Color, cardBorder: BorderStroke, onOpenAdbCo
 
     var running by remember { mutableStateOf(AndroidAutomation.isServiceRunning()) }
     var enabledInSettings by remember { mutableStateOf(AndroidAutomation.isServiceEnabledInSettings(context)) }
+    var consent by remember { mutableStateOf(AndroidAutomation.isUserConsentEnabled(context)) }
+    var syncingAgents by remember { mutableStateOf(false) }
+    var syncSummary by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         while (true) {
             running = AndroidAutomation.isServiceRunning()
             enabledInSettings = AndroidAutomation.isServiceEnabledInSettings(context)
             delay(1000)
         }
+    }
+    val syncAgents: () -> Unit = {
+        if (!syncingAgents) {
+            syncingAgents = true
+            syncSummary = null
+            scope.launch {
+                val results = runCatching { AutomationMcpSync.syncAll(context) }.getOrDefault(emptyList())
+                val connected = results.filter { it.ok }.map { it.agent }
+                syncSummary = if (connected.isEmpty()) L.settings.androidAutomation.noAgentsSynced
+                    else L.settings.androidAutomation.syncedAgents(connected.joinToString(", "))
+                syncingAgents = false
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (AndroidAutomation.isUserConsentEnabled(context)) syncAgents()
     }
     var enablingViaAdb by remember { mutableStateOf(false) }
     var adbError by remember { mutableStateOf<String?>(null) }
@@ -85,6 +106,7 @@ fun AndroidAutomationScreen(cardBg: Color, cardBorder: BorderStroke, onOpenAdbCo
     ) {
         // Status
         val (tint, title, subtitle) = when {
+            !consent -> Triple(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f), L.settings.androidAutomation.notAllowed, L.settings.androidAutomation.onDemandOffStatus)
             running -> Triple(QuotaGreen, L.common.allowed, L.settings.androidAutomation.agentsWithTheAndroidAutomationMcp)
             enabledInSettings -> Triple(Amber, L.settings.androidAutomation.notRunning, L.settings.androidAutomation.theServiceIsOnButAndroid)
             else -> Triple(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f), L.settings.androidAutomation.notAllowed, L.settings.androidAutomation.grantThePermissionsBelowToUse)
@@ -110,6 +132,62 @@ fun AndroidAutomationScreen(cardBg: Color, cardBorder: BorderStroke, onOpenAdbCo
                     L.settings.androidAutomation.thisGivesAiAgentsFullControl,
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
                 )
+            }
+        }
+
+        // On-Demand Screen Interaction consent: explicit switch, then auto-connect the MCP to every agent
+        SearchableSetting(
+            SettingsSection.ANDROID_AUTOMATION,
+            L.settings.androidAutomation.onDemandScreenInteraction,
+            hint = L.settings.androidAutomation.allowAgentsToReadAndTapWhileOn,
+            keywords = "consent skydive screen interaction allow toggle"
+        ) {
+            Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = cardBg), border = cardBorder) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val accent = if (consent) QuotaGreen else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                        Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(accent.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Outlined.Visibility, null, tint = accent, modifier = Modifier.size(24.dp))
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(L.settings.androidAutomation.onDemandScreenInteraction, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                L.settings.androidAutomation.allowAgentsToReadAndTapWhileOn,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = consent,
+                            onCheckedChange = { on ->
+                                consent = on
+                                AndroidAutomation.setUserConsent(context, on)
+                                if (on) syncAgents() else {
+                                    syncSummary = null
+                                    syncingAgents = false
+                                }
+                            }
+                        )
+                    }
+                    if (consent) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                when {
+                                    syncingAgents -> L.settings.androidAutomation.syncingAgents
+                                    else -> syncSummary ?: L.settings.androidAutomation.allowAgentsToReadAndTapWhileOn
+                                },
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!syncingAgents) {
+                                TextButton(onClick = syncAgents) { Text(L.settings.androidAutomation.syncAgentsNow) }
+                            }
+                        }
+                    }
+                }
             }
         }
 
