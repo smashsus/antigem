@@ -185,8 +185,10 @@ android {
 
     // the glibc runtime of this build's CPU (assets/glibc-min-<abi>.tar.xz)
     sourceSets.getByName("main").assets.srcDir("src/abi/$targetAbi/assets")
-    // a beta release is "AntiGem Beta" on the home screen (src/beta/res); debug builds stay "AntiGem Dev"
+    // A fork release is "AntiGem Fork" on the home screen so it sits next to the original app; a beta keeps
+    // "AntiGem Beta"; debug builds stay "AntiGem Dev".
     if (isBetaBuild) sourceSets.getByName("release").res.srcDir("src/beta/res")
+    else sourceSets.getByName("release").res.srcDir("src/fork/res")
 
     signingConfigs {
         create("release") {
@@ -208,9 +210,10 @@ android {
             buildConfigField("boolean", "HAS_CHROOT", "${hasChroot("debug")}")
         }
         release {
-            buildConfigField("int", "BRIDGE_PORT", "1236")
-            buildConfigField("int", "HUB_PORT", "1237")
-            buildConfigField("int", "BROWSER_MCP_PORT", "8767")
+            // The fork release installs next to the original ai.antigem app, so it uses its own local ports.
+            buildConfigField("int", "BRIDGE_PORT", "1240")
+            buildConfigField("int", "HUB_PORT", "1241")
+            buildConfigField("int", "BROWSER_MCP_PORT", "8770")
             buildConfigField("boolean", "HAS_CHROOT", "${hasChroot("release")}")
             isMinifyEnabled = true
             isShrinkResources = true
@@ -1145,6 +1148,9 @@ androidComponents {
         variant.sources.kotlin?.addGeneratedSourceDirectory(generateStrings, GenerateStringsTask::outputDir)
         variant.sources.kotlin?.addGeneratedSourceDirectory(generateSettingsIndex, GenerateSettingsIndexTask::outputDir)
 
+        // Release builds on this fork are "ai.forkgem" ("AntiGem Fork") so their signing key does not conflict with
+        // the original ai.antigem install. It must have the length of com.termux (10) for TermuxRelocation.
+        if (variant.buildType == "release") variant.applicationId.set("ai.forkgem")
         // Debug builds are their own app, ai.antidev ("AntiGem Dev"), so they install next to the release one. It must
         // have the length of com.termux (10): the Termux packages are rewritten for it byte for byte.
         // TEMPORARY: x86_64 debug builds stay ai.antigem while the x86_64 rootfs is made on the emulator (its backup
