@@ -876,10 +876,13 @@ object AndroidAutomation {
             var current: AccessibilityNodeInfo? = node
             var hops = 0
             while (current != null && hops < 10) {
-                if (runCatching { current?.isPassword }.getOrDefault(true)) break
-                if (runCatching { current?.isClickable }.getOrDefault(false)) return current
+                val cur: AccessibilityNodeInfo = current
+                val curPassword = runCatching { cur.isPassword }.getOrDefault(true)
+                if (curPassword) break
+                val curClickable = runCatching { cur.isClickable }.getOrDefault(false)
+                if (curClickable) return cur
                 if (fallback == null) fallback = node
-                current = runCatching { current?.parent }.getOrNull()
+                current = runCatching { cur.parent }.getOrNull()
                 hops++
             }
         }
