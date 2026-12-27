@@ -85,10 +85,10 @@ class AutomationAccessibilityService : AccessibilityService() {
     }
 
     /** Waits until no screen change has arrived on [displayId] for [quietMs], at most [maxMs]. */
-    suspend fun awaitIdle(quietMs: Long = 350, maxMs: Long = 2_000, displayId: Int = Display.DEFAULT_DISPLAY) {
+    suspend fun awaitIdle(quietMs: Long = 150, maxMs: Long = 900, displayId: Int = Display.DEFAULT_DISPLAY) {
         val start = System.currentTimeMillis()
         delay(quietMs)
-        while (System.currentTimeMillis() - lastEventAt(displayId) < quietMs && System.currentTimeMillis() - start < maxMs) delay(80)
+        while (System.currentTimeMillis() - lastEventAt(displayId) < quietMs && System.currentTimeMillis() - start < maxMs) delay(40)
     }
 
     @RequiresApi(Build.VERSION_CODES.R)

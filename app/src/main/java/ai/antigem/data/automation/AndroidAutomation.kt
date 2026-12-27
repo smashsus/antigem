@@ -2,6 +2,8 @@ package ai.antigem.data.automation
 
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -40,8 +42,8 @@ object AndroidAutomation {
     const val INSTRUCTIONS = "Controls this Android phone. Look first: android_get_ui_tree lists on-screen elements with ids like e12 and their centers; " +
         "android_screenshot shows what it looks like. Then act on element ids (android_tap, android_type_text, android_scroll), or on screen-pixel " +
         "coordinates when an element has no id. Ids are only valid for the latest tree, so read it again after the screen changes. " +
-        "For simple on-demand screen interaction, accessibility_interact can read_screen, click_text, scroll_forward, back or home " +
-        "(password fields are blocked). For anything the tools don't cover, use android_adb_shell: it runs through the access the user picked in AntiGem " +
+        "For simple on-demand screen interaction, accessibility_interact can read_screen, click_text, type_text, scroll_forward, back or home, " +
+        "or run several steps in one call with action sequence and steps (password fields are blocked; type_text uses clipboard paste for fields that ignore set-text). For anything the tools don't cover, use android_adb_shell: it runs through the access the user picked in AntiGem " +
         "(ADB, Shizuku or root). In the terminal: `adb shell …` (ADB), `rish -c '…'` (Shizuku, as the shell user), `su -c '…'` " +
         "(root; in the Ubuntu chroot `android-su -c '…'`, since the chroot's own su is Ubuntu's). When the user says use adb, " +
         "Shizuku or su, use that one. Ask the user before anything destructive or " +
@@ -270,10 +272,25 @@ object AndroidAutomation {
             "timeout_seconds" to prop("integer", "Default 30, max 300")
         ))
         put(tool("accessibility_interact",
-            "Simple on-demand screen interaction. action: read_screen lists visible non-password text on screen, click_text taps a visible text/description, scroll_forward scrolls down, back and home press system navigation. Password fields are blocked.",
+            "Fast on-demand screen interaction. action: read_screen lists visible non-password text on screen, click_text taps a visible text/description, type_text types into the focused field, scroll_forward scrolls down, back and home press system navigation, sequence runs several of these steps in one call. Password fields are blocked.",
             listOf("action"),
-            "action" to prop("string", "What to do", listOf("read_screen", "click_text", "scroll_forward", "back", "home")),
-            "target_text" to prop("string", "click_text: visible text or content description to tap")
+            "action" to prop("string", "What to do", listOf("read_screen", "click_text", "type_text", "scroll_forward", "back", "home", "sequence")),
+            "target_text" to prop("string", "click_text: visible text or content description to tap"),
+            "text" to prop("string", "type_text: text to type into the focused field"),
+            "submit" to prop("boolean", "type_text: press the keyboard action/enter afterwards"),
+            "steps" to JSONObject().apply {
+                put("type", "array")
+                put("description", "sequence: ordered actions to run in one call (max 12), each an object with action, target_text, text or submit")
+                put("items", JSONObject().apply {
+                    put("type", "object")
+                    put("properties", JSONObject().apply {
+                        put("action", prop("string", "Action", listOf("read_screen", "click_text", "type_text", "scroll_forward", "back", "home")))
+                        put("target_text", prop("string", "click_text: visible text or content description to tap"))
+                        put("text", prop("string", "type_text: text to type"))
+                        put("submit", prop("boolean", "type_text: submit afterwards"))
+                    })
+                })
+            }
         ))
     }
 
@@ -850,23 +867,23 @@ object AndroidAutomation {
         }
     }
 
-    private fun clickNodeByText(root: AccessibilityNodeInfo?, targetText: String): Boolean {
-        root ?: return false
-        val matches = runCatching { root.findAccessibilityNodeInfosByText(targetText) }.getOrNull() ?: return false
+    private fun findTextNode(root: AccessibilityNodeInfo?, targetText: String): AccessibilityNodeInfo? {
+        root ?: return null
+        val matches = runCatching { root.findAccessibilityNodeInfosByText(targetText) }.getOrNull() ?: return null
+        var fallback: AccessibilityNodeInfo? = null
         for (node in matches) {
             if (runCatching { node.isPassword }.getOrDefault(true)) continue
             var current: AccessibilityNodeInfo? = node
             var hops = 0
             while (current != null && hops < 10) {
                 if (runCatching { current?.isPassword }.getOrDefault(true)) break
-                if (runCatching { current?.isClickable }.getOrDefault(false)) {
-                    if (runCatching { current?.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) return true
-                }
+                if (runCatching { current?.isClickable }.getOrDefault(false)) return current
+                if (fallback == null) fallback = node
                 current = runCatching { current?.parent }.getOrNull()
                 hops++
             }
         }
-        return false
+        return fallback
     }
 
     private fun scrollForwardOn(node: AccessibilityNodeInfo?, depth: Int = 0, visited: IntArray = intArrayOf(0)): Boolean {
@@ -886,6 +903,24 @@ object AndroidAutomation {
     private suspend fun accessibilityInteract(svc: AutomationAccessibilityService, args: JSONObject, t: Target): JSONObject {
         val action = args.optString("action").trim().lowercase()
         if (action.isEmpty()) return error("Missing action argument.")
+        if (action == "sequence") {
+            val steps = args.optJSONArray("steps") ?: return error("Missing steps array for sequence.")
+            if (steps.length() == 0) return error("steps is empty.")
+            val out = mutableListOf<String>()
+            for (i in 0 until steps.length().coerceAtMost(12)) {
+                val step = steps.optJSONObject(i) ?: continue
+                val stepAction = step.optString("action").trim().lowercase()
+                if (stepAction.isEmpty() || stepAction == "sequence") return error("Step ${i + 1} needs an action other than sequence.")
+                val r = accessibilityInteract(svc, JSONObject(step.toString()), t)
+                val msg = r.optJSONArray("content")?.optJSONObject(0)?.optString("text").orEmpty()
+                if (r.optBoolean("isError")) {
+                    out.add("${i + 1}. Error: $msg")
+                    return error(out.joinToString("\n"))
+                }
+                out.add("${i + 1}. $msg")
+            }
+            return text(out.joinToString("\n"))
+        }
         return when (action) {
             "read_screen" -> {
                 val root = screenRoot(svc, t) ?: return text("No active window accessible.")
@@ -896,11 +931,24 @@ object AndroidAutomation {
             "click_text" -> {
                 val targetText = args.optString("target_text").trim()
                 if (targetText.isEmpty()) return error("Missing target_text argument.")
-                if (!clickNodeByText(screenRoot(svc, t), targetText)) {
-                    return error("No clickable non-password element with that text was found.")
+                val root = screenRoot(svc, t) ?: return error("No active window accessible.")
+                val node = findTextNode(root, targetText)
+                    ?: return error("No clickable non-password element with that text was found.")
+                var clicked = runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+                if (!clicked) {
+                    val bounds = Rect()
+                    runCatching { node.getBoundsInScreen(bounds) }
+                    if (bounds.isEmpty) return error("No clickable non-password element with that text was found.")
+                    clicked = tapAt(svc, bounds.exactCenterX(), bounds.exactCenterY(), false, t)
                 }
+                if (!clicked) return error("Couldn't tap \"$targetText\" (the screen may be off or locked).")
                 svc.awaitIdle(displayId = t.displayId)
                 text("Clicked \"$targetText\". ${foreground(svc, t)}")
+            }
+            "type_text" -> {
+                val value = args.optString("text")
+                if (value.isEmpty()) return error("Missing text argument.")
+                typeText(svc, JSONObject(args.toString()).put("text", value), t)
             }
             "scroll_forward" -> {
                 if (!scrollForwardOn(screenRoot(svc, t))) return error("No scrollable element was found on screen.")
@@ -909,7 +957,7 @@ object AndroidAutomation {
             }
             "back" -> globalAction(svc, "back", t)
             "home" -> globalAction(svc, "home", t)
-            else -> error("Unknown action. Use read_screen, click_text, scroll_forward, back, or home.")
+            else -> error("Unknown action. Use read_screen, click_text, type_text, scroll_forward, back, or home.")
         }
     }
 
@@ -924,11 +972,30 @@ object AndroidAutomation {
         if (!target.isEditable) return error("${id ?: "The focused element"} is not a text field.")
         val showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && target.isShowingHintText
         val existing = if (args.optBoolean("append") && !showingHint) target.text?.toString().orEmpty() else ""
+        val desired = existing + args.getString("text")
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, existing + args.getString("text"))
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, desired)
         })
-        if (!ok) return error("The field didn't accept text. Try tapping it first, or android_adb_shell with `input text`.")
+        // WebView/contenteditable fields often report success for ACTION_SET_TEXT without updating the page.
+        var applied = false
+        if (ok) {
+            target.refresh()
+            applied = target.text?.toString().orEmpty() == desired
+        }
+        if (!applied) {
+            val clipboard = svc.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            if (clipboard == null) return error("The field didn't accept text. Try tapping it first, or android_adb_shell with `input text`.")
+            runCatching { clipboard.setPrimaryClip(ClipData.newPlainText("AntiGem", desired)) }
+            if (existing.isNotEmpty()) {
+                target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existing.length)
+                })
+            }
+            val pasted = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            if (!pasted) return error("The field didn't accept text. Try tapping it first, or android_adb_shell with `input text`.")
+        }
         var note = ""
         if (args.optBoolean("submit")) {
             val submitted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
